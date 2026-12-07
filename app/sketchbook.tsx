@@ -31,8 +31,11 @@ type Page =
 export function Sketchbook({ sketches, year, month, arrived: arrivedFromServer }: Props) {
   // The server knows the date in Boston; the visitor's own clock gets the last word.
   const [arrived, setArrived] = useState(arrivedFromServer)
+  // "Today" only means something while it is still that month, so after October there is none
+  const [todayDay, setTodayDay] = useState<number | null>(null)
   useEffect(() => {
     const n = new Date()
+    setTodayDay(n.getFullYear() === year && n.getMonth() === month ? n.getDate() : null)
     if (n.getFullYear() > year || (n.getFullYear() === year && n.getMonth() > month)) setArrived(31)
     else if (n.getFullYear() === year && n.getMonth() === month) setArrived(Math.max(arrivedFromServer, n.getDate()))
   }, [year, month, arrivedFromServer])
@@ -91,7 +94,7 @@ export function Sketchbook({ sketches, year, month, arrived: arrivedFromServer }
             : <Book sketches={sketches} arrived={arrived} year={year} month={month} weekdayOf={weekdayOf}
                 box={box} jump={jump} onJumped={() => setJump(null)} onOpen={setOpen} />
         ) : (
-          <Calendar sketches={sketches} arrived={arrived} year={year} month={month} firstWeekday={firstWeekday}
+          <Calendar sketches={sketches} arrived={arrived} todayDay={todayDay} year={year} month={month} firstWeekday={firstWeekday}
             box={box} onOpen={setOpen} />
         ))}
       </div>
@@ -132,9 +135,15 @@ function Book({ sketches, arrived, year, month, weekdayOf, box, jump, onJumped, 
     return p
   }, [sketches])
   // the largest two page spread that fits, pages kept at 3:4
-  const pageW = Math.floor(Math.min((box.w - 24) / 2, ((box.h - BAR) * 3) / 4))
+  const fit = Math.min((box.w - 24) / 2, ((box.h - BAR) * 3) / 4)
+  // on a big screen the full fit is a wall of paper: half of it, but never a tiny book
+  const pageW = Math.floor(Math.min(fit, Math.max(fit * 0.5, 280)))
   const leaves = pages.length / 2
+  const lip = Math.max(10, pageW * 0.05)
+  const thick = (lip - 6) * 0.55
   const [flipped, setFlipped] = useState(0)
+  const wr = flipped === leaves || flipped === 0 ? 0 : 3 + (thick * (leaves - flipped)) / leaves
+  const wl = flipped === 0 || flipped === leaves ? 0 : 3 + (thick * flipped) / leaves
   const [turning, setTurning] = useState<number | null>(null)
   const now = useRef(0)
 
@@ -175,12 +184,21 @@ function Book({ sketches, arrived, year, month, weekdayOf, box, jump, onJumped, 
   return (
     <section className="bookwrap">
       <div className="book" style={{ width: pageW * 2, height: (pageW * 4) / 3, transform: `translateX(${shift})` }}>
+        {/* the thickness of the book: pages not yet turned pile up on the right, turned ones on the left */}
+        <span className="stack r" aria-hidden style={{ width: wr, opacity: wr ? 1 : 0, zIndex: 1001, transition: `width .9s cubic-bezier(.65,0,.35,1), opacity .15s ${wr ? '.8s' : '0s'}` }} />
+        <span className="stack l" aria-hidden style={{ width: wl, opacity: wl ? 1 : 0, zIndex: 1001, transition: `width .9s cubic-bezier(.65,0,.35,1), opacity .15s ${wl ? '.8s' : '0s'}` }} />
         {Array.from({ length: leaves }, (_, i) => {
           const isFlipped = i < flipped
           const z = turning === i ? 1000 : isFlipped ? i + 1 : leaves - i
           return (
             <div key={i} className={`leaf${isFlipped ? ' flipped' : ''}`} style={{ zIndex: z }}
               onClick={() => go(isFlipped ? i : i + 1)}>
+              {(i === 0 || i === leaves - 1) && (
+                <>
+                  <span className="plate f" aria-hidden style={{ inset: `${-lip}px ${-lip}px ${-lip}px 0` }} />
+                  <span className="plate b" aria-hidden style={{ inset: `${-lip}px ${-lip}px ${-lip}px 0` }} />
+                </>
+              )}
               <div className="face front"><PageView page={pages[i * 2]} side="right" {...{ arrived, year, month, weekdayOf, onOpen }} /></div>
               <div className="face back"><PageView page={pages[i * 2 + 1]} side="left" {...{ arrived, year, month, weekdayOf, onOpen }} /></div>
             </div>
@@ -263,10 +281,10 @@ function PageView({ page, side, arrived, year, month, weekdayOf, onOpen }: {
         <span className="when">{weekdayOf(sketch.day)}<br />{MONTHS[month]} {sketch.day}</span>
       </div>
       {here ? (
-        <button className="art" onClick={(e) => { e.stopPropagation(); onOpen(sketch.day) }} aria-label={`Open October ${sketch.day}`}>
+        <div className="art">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={sketch.src} alt={sketch.prompt ? `${sketch.prompt}, October ${sketch.day}` : `Ink drawing, October ${sketch.day}`} loading="lazy" />
-        </button>
+        </div>
       ) : (
         <div className="art empty"><span>Not drawn yet</span></div>
       )}
@@ -277,24 +295,25 @@ function PageView({ page, side, arrived, year, month, weekdayOf, onOpen }: {
 
 /* ---------------------------------------------------------------- the calendar */
 
-function Calendar({ sketches, arrived, year, month, firstWeekday, box, onOpen }: {
-  sketches: Sketch[]; arrived: number; year: number; month: number; firstWeekday: number
+function Calendar({ sketches, arrived, todayDay, year, month, firstWeekday, box, onOpen }: {
+  sketches: Sketch[]; arrived: number; todayDay: number | null; year: number; month: number; firstWeekday: number
   box: { w: number; h: number }; onOpen: (d: number) => void
 }) {
   const cells: (Sketch | null)[] = [...Array(firstWeekday).fill(null), ...sketches]
   while (cells.length % 7) cells.push(null)
   const rows = cells.length / 7, gap = box.w < 640 ? 5 : 10
   // fill the height, and never let a cell get wider than a drawing is tall
-  const cellH = (box.h - 34 - gap * (rows - 1)) / rows
+  const cellH = (box.h - 34 - 34 - gap * (rows - 1)) / rows
   const cellW = Math.min((box.w - gap * 6) / 7, cellH * 0.82)
   const width = cellW * 7 + gap * 6
   return (
     <section className="cal" style={{ width, ['--rows' as string]: rows, ['--gap' as string]: `${gap}px`, ['--cellh' as string]: `${cellH}px` }}>
+      <h2 className="cal-title">{MONTHS[month]} {year}</h2>
       <div className="cal-head">{WEEKDAYS.map((w) => <span key={w}><b>{w.slice(0, 3)}</b><i>{w[0]}</i></span>)}</div>
       <div className="cal-grid">
         {cells.map((s, i) => {
           if (!s) return <div key={i} className="cell pad" />
-          const here = s.day <= arrived, today = s.day === arrived
+          const here = s.day <= arrived, today = s.day === todayDay
           return (
             <button key={i} className={`cell${here ? ' here' : ''}${today ? ' today' : ''}`} disabled={!here}
               onClick={() => onOpen(s.day)} aria-label={here ? `October ${s.day}` : `October ${s.day}, not drawn yet`}>
